@@ -28,6 +28,30 @@ clickforge kafka video_events.json -n my_table -c my_cluster -k my_kafka -o migr
 
 Writes `{name}_up.sql` (creates streams table, raw table, datalake table, raw_mv, streams_mv) and `{name}_down.sql` (drops all 5 in reverse order).
 
+### Replication macros
+
+The Kafka pipeline's `raw` and `datalake` tables, and single tables generated with
+`ReplicatedMergeTree` (including through interactive `scan`), use:
+
+```sql
+ENGINE = ReplicatedMergeTree('/clickhouse/{cluster}/tables/{database}/{table}/{shard}', '{replica}')
+```
+
+ClickHouse expands these macros when executing the DDL. Configure `cluster`, `shard`,
+and `replica` in the server's `macros` section; `--cluster` selects the `ON CLUSTER`
+target and does not configure the `{cluster}` macro. `{database}` and `{table}` are
+built-in substitutions for the created table's database and name; avoid overriding
+them in the server configuration. SQL identifiers remain concrete, quoted names.
+
+Name-based replication paths restrict table and database renames because the Keeper
+path cannot move with the name. See the [ClickHouse replication documentation](https://clickhouse.com/docs/reference/engines/table-engines/mergetree-family/replication#creating-replicated-tables)
+before renaming these tables.
+
+For Kafka pipelines, the macros expand to the previous path layout. For single-table
+generation, the path now includes the database name, separating identically named
+tables in different databases. Existing tables are not migrated; when adding replicas
+to a table created with the previous layout, retain its existing Keeper path.
+
 ## `scan`
 
 Analyzes JSON fields, classifies them (Timestamp-like, ID-like, Numeric), and prints engine suggestions with `ORDER BY` recommendations. When numeric metrics and a dimension (id/timestamp) are present, it also suggests `SummingMergeTree` with the metric columns to sum.
