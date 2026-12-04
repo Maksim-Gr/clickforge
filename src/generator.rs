@@ -96,7 +96,6 @@ impl<'a> Generator<'a> {
         let t = &self.schema.table_name;
         let c = &self.cluster;
         let qt = quote_qualified("raw", t);
-        let path_t = quote_string_literal(t);
         format!(
             "CREATE TABLE IF NOT EXISTS {qt} ON CLUSTER {c}\n\
              (\n\
@@ -108,7 +107,7 @@ impl<'a> Generator<'a> {
              \t`_topic`        LowCardinality(String),\n\
              \t`_row_created`  DateTime DEFAULT nowInBlock()\n\
              )\n\
-             \tENGINE = ReplicatedMergeTree('/clickhouse/{{cluster}}/tables/raw/{path_t}/{{shard}}', '{{replica}}')\n\
+             \tENGINE = ReplicatedMergeTree('/clickhouse/{{cluster}}/tables/{{database}}/{{table}}/{{shard}}', '{{replica}}')\n\
              \tPARTITION BY toYYYYMM(_row_created)\n\
              \tORDER BY _row_created\n\
              \tSETTINGS index_granularity = 8192;"
@@ -119,7 +118,6 @@ impl<'a> Generator<'a> {
         let t = &self.schema.table_name;
         let c = &self.cluster;
         let qt = quote_qualified("datalake", t);
-        let path_t = quote_string_literal(t);
         let cols: String = self
             .schema
             .columns
@@ -134,7 +132,7 @@ impl<'a> Generator<'a> {
              \t`_topic`        LowCardinality(String),\n\
              \t`_row_created`  DateTime DEFAULT nowInBlock()\n\
              )\n\
-             \tENGINE = ReplicatedMergeTree('/clickhouse/{{cluster}}/tables/datalake/{path_t}/{{shard}}', '{{replica}}')\n\
+             \tENGINE = ReplicatedMergeTree('/clickhouse/{{cluster}}/tables/{{database}}/{{table}}/{{shard}}', '{{replica}}')\n\
              \tPARTITION BY toYYYYMM(_timestamp_ms)\n\
              \tORDER BY _timestamp_ms\n\
              \tSETTINGS index_granularity = 8192;"
@@ -338,15 +336,9 @@ impl<'a> TableGenerator<'a> {
     }
 
     fn engine_str(&self) -> String {
-        let t = &self.schema.table_name;
         match &self.config.engine {
             TableEngine::MergeTree => "MergeTree()".to_string(),
-            TableEngine::ReplicatedMergeTree => {
-                let path_t = quote_string_literal(t);
-                format!(
-                    "ReplicatedMergeTree('/clickhouse/{{cluster}}/tables/{path_t}/{{shard}}', '{{replica}}')"
-                )
-            }
+            TableEngine::ReplicatedMergeTree => "ReplicatedMergeTree('/clickhouse/{cluster}/tables/{database}/{table}/{shard}', '{replica}')".to_string(),
             TableEngine::ReplacingMergeTree => "ReplacingMergeTree()".to_string(),
             TableEngine::SummingMergeTree => {
                 if self.config.sum_columns.is_empty() {
@@ -481,8 +473,46 @@ mod tests {
         };
         let sql = table_migration(&schema, config, None).up;
         assert!(sql.contains(
-            "ENGINE = ReplicatedMergeTree('/clickhouse/{cluster}/tables/t/{shard}', '{replica}')"
+            "ENGINE = ReplicatedMergeTree('/clickhouse/{cluster}/tables/{database}/{table}/{shard}', '{replica}')"
         ));
+    }
+
+    #[test]
+    fn replication_macros_are_independent_of_table_name() {
+        for name in ["events", "renamed_events", "a`b'c"] {
+            let mut schema = schema_with(vec![col("a", ColumnType::String)]);
+            schema.table_name = name.to_string();
+            let pipeline = kafka_pipeline(&schema, "ck".into(), "kafka".into());
+            let table = table_migration(
+                &schema,
+                EngineConfig {
+                    engine: TableEngine::ReplicatedMergeTree,
+                    order_by: vec![],
+                    sum_columns: vec![],
+                },
+                Some("ck".into()),
+            );
+            let engine = "ENGINE = ReplicatedMergeTree('/clickhouse/{cluster}/tables/{database}/{table}/{shard}', '{replica}')";
+            assert_eq!(pipeline.up.matches(engine).count(), 2);
+            assert_eq!(table.up.matches(engine).count(), 1);
+            for database in ["raw", "datalake"] {
+                let qualified = quote_qualified(database, name);
+                assert!(pipeline.up.contains(&format!(
+                    "CREATE TABLE IF NOT EXISTS {qualified} ON CLUSTER ck"
+                )));
+                assert!(pipeline.down.contains(&format!(
+                    "DROP TABLE IF EXISTS {qualified} ON CLUSTER ck SYNC;"
+                )));
+            }
+            let quoted = quote_ident(name);
+            assert!(table.up.contains(&format!(
+                "CREATE TABLE IF NOT EXISTS {quoted} ON CLUSTER ck"
+            )));
+            assert_eq!(
+                table.down,
+                format!("DROP TABLE IF EXISTS {quoted} ON CLUSTER ck SYNC;")
+            );
+        }
     }
 
     #[test]

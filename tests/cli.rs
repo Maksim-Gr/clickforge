@@ -20,6 +20,10 @@ fn kafka_subcommand_generates_pipeline_sql() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("CREATE TABLE"));
     assert!(stdout.contains("MATERIALIZED VIEW"));
+    assert_eq!(
+        stdout.matches("ENGINE = ReplicatedMergeTree('/clickhouse/{cluster}/tables/{database}/{table}/{shard}', '{replica}')").count(),
+        2
+    );
 }
 
 #[test]
@@ -333,7 +337,7 @@ fn table_engine_flag_selects_replicated_merge_tree() {
         .expect("failed to run clickforge");
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("ReplicatedMergeTree('/clickhouse/"));
+    assert!(stdout.contains("ReplicatedMergeTree('/clickhouse/{cluster}/tables/{database}/{table}/{shard}', '{replica}')"));
 }
 
 #[test]
@@ -370,7 +374,7 @@ fn table_cluster_flag_adds_on_cluster_clause() {
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("ON CLUSTER ck"));
-    assert!(stdout.contains("ReplicatedMergeTree('/clickhouse/"));
+    assert!(stdout.contains("ReplicatedMergeTree('/clickhouse/{cluster}/tables/{database}/{table}/{shard}', '{replica}')"));
 }
 
 #[test]
